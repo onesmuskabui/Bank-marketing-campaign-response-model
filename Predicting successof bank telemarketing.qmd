@@ -1,0 +1,266 @@
+---
+title: "Modelling success rate of bank telemarketing"
+format: html
+editor: visual
+---
+
+### Purpose of this Study
+
+The purpose is to identify the factors that significantly influences the chances of a client subscribes to a term deposit after a marketing campaign. By applying statistical models i aim to;
+
+1.  Identify the strongest predictors of the campaign's success.
+
+2.  Quantify the impact of different variable on subscription likelihood.
+
+Provide actionable insights to guide marketing strategy in terms of timing, client targeting and resource resource allocation.
+
+### The Dataset
+
+This analysis uses the Bank Marketing Dataset from the UCI Machine Learning Repository. The dataset originates from a Portuguese banking institution and records the outcomes of direct marketing campaigns conducted by phone. The goal of these campaigns was to convince clients to subscribe to a term deposit. The features in this dataset can be classified into categories
+
+1.  Demographic features ( age, job type, marital status, education).
+
+2.  Financial features ( balance, housing loan, personal loan, credit default).
+
+3.  Campaign-related features (contact method, duration of call, number of previous contacts, and previous campaign outcome).
+
+4.  Time related features (month,day of contact) these could be useful to test for seasonality
+
+5.  Target variable: whether the client subscribed to a term deposit (`yes` or `no`).
+
+### Load libraries
+
+```{r}
+library(tidyverse)
+library(dplyr)
+library(caret)
+library(ROCR)
+library(PRROC)
+```
+
+### Data import
+
+```{r}
+setwd("C:/Users/user/Documents")
+bank_marketing<-read.csv("bank-full.csv",sep = ";")
+str(bank_marketing)
+```
+
+### Column renaming
+
+```{r}
+library(dplyr)
+bank_marketing <-bank_marketing %>%
+  rename(
+    credit_default = default,
+    housing_loan = housing,
+    personal_loan = loan,
+    contact_method = contact,
+    contact_day = day,
+    contact_month = month,
+    call_duration = duration,
+    num_contacts_this_campaign = campaign,
+    days_since_last_contact = pdays,
+    num_previous_contacts = previous,
+    previous_outcome = poutcome,
+    subscribed = y
+  )
+
+# Check new names
+colnames(bank_marketing)
+```
+
+### Converting data types
+
+Our target variable subscribed has two possibilities that's yes or no so we first convert it into a two level factor. Other variables other than numeric variables are categorical and are recorded as character so we can convert those as well.
+
+```{r}
+bank_marketing$subscribed <- factor(bank_marketing$subscribed, levels = c("no", "yes"))
+#loop for coverting columns from characters
+for(col in names(bank_marketing)){
+  if(col != "subscribed" & is.character(bank_marketing[[col]])){
+    bank_marketing[[col]] <- as.factor(bank_marketing[[col]])
+  }
+}
+str(bank_marketing)
+glimpse(bank_marketing)
+```
+
+### Modelling
+
+In our bank marketing data, we have the response as a two level factor. To split the training and test sets, we will use stratified sampling to maintain class distribution in the training and testing sets.
+
+### Splitting data
+
+```{r}
+set.seed(66)
+train_index<- createDataPartition(bank_marketing$subscribed,p=0.7,list = FALSE)
+train_bank<-bank_marketing[train_index,]
+test_bank<-bank_marketing[-train_index,]
+# we check for proportion distribution
+prop.table(table(bank_marketing$subscribed))
+prop.table(table(train_bank$subscribed))
+prop.table(table(test_bank$subscribed))
+```
+
+The proportion of the binary response variable in the target variable of the original dataset is similar to the proportions in the training and test sets.
+
+### Logistic regression
+
+#### Training Model
+
+```{r}
+set.seed(66)
+bank_log_model<-glm(subscribed~., data = train_bank,family=binomial)
+summary(bank_log_model)
+```
+
+#### Testing Model Performance
+
+```{r}
+bank_predicted_prob<- predict(bank_log_model,newdata = test_bank,type = "response") 
+bank_predicted<-ifelse(bank_predicted_prob>0.5,"yes","no")
+bank_predicted<- factor(bank_predicted, levels = levels(test_bank$subscribed )) #create classification probabilities then factor predictions.
+#Confusion matrix
+confusionMatrix(bank_predicted,test_bank$subscribed,positive= "yes")
+
+
+```
+
+-   At a threshold of 0.5, the model has a sensitivity of 34.9% which is very low meaning for our desired task of predicting subscribers it performs poorly meaning for actual subscribers the model only detects about 35% with a subscriber precision of 65% meaning it's still wrongly classifying a substantial number of non subscribers as subscribers.
+
+-   From the output our logistic regression model has an overall high classifying accuracy of 90%. But this is as a result of the overwhelming number of non subscribers. With a specificity of 97.5% the model performs exceptionally at predicting non subscribers achieving an accuracy of 92% at doing that.
+
+-   As a result of the class imbalance with more non subscribers i will try other threshold points that will help me achieve the actual goal of getting possible subscribers maybe even at the expense of precision.
+
+#### Precision-Recall curve
+
+Due to the unbalanced nature of our data and interest vested more on not losing a possible subscriber i am using PR curve to find the optimum threshold point.
+
+```{r}
+library(PRROC)
+#labels and scores
+labels<-ifelse(test_bank$subscribed=="yes",1,0)
+scores<-bank_predicted_prob<- predict(bank_log_model,newdata = test_bank,type = "response")
+
+#the precision recall curve
+bank_PR <- pr.curve(
+  scores.class0 = scores[labels == 1],
+  scores.class1 = scores[labels == 0],
+  curve = TRUE
+)
+
+plot(bank_PR)
+
+
+    
+
+```
+
+With AUC/PR of 0.534, this means that with the class imbalance we see between the two classes, the model achieves a precision of 53.4% well above the random model of 11.7%. The model also shows that precision declines as recall increases so the model gets more susceptible to classifying false subscribers from non subscribers.
+
+```{r}
+curve_PR<-bank_PR$curve
+colnames(curve_PR)<-c("precision","recall","threshold")
+
+# find best threshold that maximazes F1 score
+curve_PR<- as.data.frame(curve_PR)
+curve_PR$F1<-2*(curve_PR$precision*curve_PR$recall)/(curve_PR$precision+curve_PR$recall)
+
+# max F1 score threshold point
+best_point<- curve_PR[which.max(curve_PR$F1),]
+print(best_point)
+
+```
+
+From the F1 score table, the threshold with the combination that maximizes the F1 score 0.22 which achieves a precision of 0.63 and a recall of 0.53.
+
+**Max F1-score threshold point**
+
+```{r}
+bank_predicted_prob<- predict(bank_log_model,newdata = test_bank,type = "response") 
+bank_predicted<-ifelse(bank_predicted_prob>0.2,"yes","no")
+bank_predicted<- factor(bank_predicted, levels = levels(test_bank$subscribed )) #create classification probabilities then factor predictions.
+#Confusion matrix
+confusionMatrix(bank_predicted,test_bank$subscribed,positive= "yes")
+
+```
+
+At a threshold of 0.22, the logistic regression model shows a marked improvement in sensitivity, rising to 68%. This indicates that the model is now able to detect a much larger proportion of actual subscribers compared to the 34.9% achieved at the 0.5 threshold. However, this gain in sensitivity comes at the expense of precision, which drops to 45%, meaning that more non-subscribers are being misclassified as subscribers.
+
+The overall accuracy at this threshold falls to 82%, down from 90% at 0.5. Specificity also decreases, moving from 97.5% at the higher threshold to 80% at 0.22. This illustrates the trade-off: while the model becomes more effective at identifying subscribers, it sacrifices its ability to correctly identify non-subscribers.
+
+The 0.22 threshold emphasizes sensitivity, making it more suitable for the current goal of capturing potential subscribers, even if this means accepting a higher rate of false positives.
+
+### Conclusions
+
+From the logistic regression, the most important factors of predicting subscription include call duration, contact month, and some levels of particular factors. Such include job as blue-collar job, contact method as unknown and previous outcome being success. The model coefficient are in log-odds form and to make them more intuitive, we look at the exp(estimate).
+
+```{r}
+coeff <- summary(bank_log_model)
+coef_table <- coeff$coefficients
+OR <- exp(coef_table[,1])
+p_value <- coef_table[,4]
+odds_ratios <- data.frame(
+  OR = OR,
+  p_value = p_value)
+odds_ratios
+```
+
+**Professional background**
+
+-   Lower-response groups: blue-collar, entrepreneurs, unemployed clients are less responsive to campaigns compared to admin staff. For example, blue-collar workers are \~50% less likely to subscribe.
+
+-   Higher-response groups: students *and* retirees show significantly higher odds of subscription, with students being 49% more likely.
+
+-   Neutral groups: management and technicians have odds ratios near 1, meaning their response rate is similar to admin staff.
+
+    **Education**
+
+-   Education level matters: higher education ,especially tertiary is strongly linked to greater likelihood of subscription; they are 47% more likely to respond positively to a marketting campaign compared to primary education. Campaigns may perform better when targeting clients with higher education backgrounds.
+
+    **Loan status**
+
+-   Having existing loans is a major negative predictor of subscribing to a new financial product.
+
+-   Clients already managing loans were less open to additional commitments compared to those without loans.
+
+-   In addition the more demanding the loan the less likely they were to subscribing to term deposits. The participants with housing loans were 50% less likely to subscribe to term deposits compared to those without loans.
+
+-   Marketing efforts may be less effective on this group, suggesting resources should be focused elsewhere.
+
+-   Another feature related to the financial situation of the participants is the credit card default status and credit card defaulters were 25% less likely to subscribe to a term deposits compared to the non-defaulters.
+
+    **Contact method**
+
+-   Clients for whom the contact method is unknown show drastically lower odds of subscription (about 80% lower) compared to cellular, and this effect is highly significant. This suggests that missing or incomplete contact information may be linked to much weaker engagement in marketing campaigns.
+
+    **Seasonal effect**
+
+-   Month of contact has a strong and significant influence on subscription outcomes.
+
+-   Compared to April, January, May, July, August, and November are associated with substantially lower odds of success, with January being the least favorable (odds \~73% lower).
+
+-   In contrast, March, October, and September emerge as the most favorable months, showing odds more than double and in the case of March, over four times those observed in April.
+
+-   June and December also show elevated odds of subscription. This highlights a clear seasonality effect, where some months have more responsiveness as opposed to others.
+
+    **Previous campaign outcomes.**
+
+-   History of success is the single most predictive client feature, prior subscribers are much more likely to subscribe again. This is from an odds ratio of 9.5 so previous subscribers are 9.5 times more likely to subscribe again.
+
+    **Call duration**
+
+-   With an odds ratio of 1.004, per second, that is very influential since that would mean that there is a 0.4% increase in odds of subscription for every second spent talking which if we extrapolate means that an extra 5 minutes spent talking translates to 12% higher odds of subscription.
+
+### Findings
+
+1.   Previous subscribers are 9.5 times more likely to subscribe again.
+
+2.  Each 5 extra minutes spent on a campaign call boost the odds of subscription by 12%
+
+3.  Timing matters, more resources should be spent in peak months of march, September, June, December and October
+
+4.  Clients with existing loans have low response to the campaign are low subscription rates more particularly the housing loan. Credit card defaulters also rarely subscribe
+
+5.  Higher education especially tertiary education is strongly tied with high subscription rates.
